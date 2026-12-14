@@ -19,19 +19,47 @@ app.add_middleware(
 # رابط موديل التصنيف
 CLASSIFIER_API_URL = "https://radwaelshater-routing.hf.space/classify"
 
-# قاموس يربط اسم كل تصنيف (task) بلينك التيم المسؤول وشكل الرد بتاعه
+# قاموس يربط اسم كل تصنيف (task) بلينك التيم المسؤول وشكل الطلب والرد
 TEAM_ENDPOINTS: dict[str, dict[str, str]] = {
     "admission": {
         "url": "https://uni-guide-streamlit-version-ejsl.vercel.app/retrieve",
+        "request_field": "question",
         "response_type": "chunks",
-    },
-    "svnu_admin": {
-        "url": "https://svnu-api.vercel.app/ask",
-        "response_type": "answer",
     },
     "unistaff": {
         "url": "https://svnu-api.vercel.app/ask",
+        "request_field": "question",
         "response_type": "answer",
+    },
+    "svnu_admin": {
+        "url": "https://rag-project-semantic-web.vercel.app/ask",
+        "request_field": "question",
+        "response_type": "answer",
+    },
+    "student_activities": {
+        "url": "https://svnu-semantic-search-api-production.up.railway.app/search",
+        "request_field": "query",
+        "response_type": "results",
+    },
+    "courses": {
+        "url": "https://svnu-courses-api.vercel.app/ask",
+        "request_field": "question",
+        "response_type": "courses",
+    },
+    "news": {
+        "url": "https://news-svnu-svu-gtbk.vercel.app/ask",
+        "request_field": "question",
+        "response_type": "answer",
+    },
+    "government": {
+        "url": "https://qena-gov-api.vercel.app/ask",
+        "request_field": "question",
+        "response_type": "answer",
+    },
+    "achievements": {
+        "url": "https://qena-achivements-rag.vercel.app/ask",
+        "request_field": "question",
+        "response_type": "answer_with_results",
     },
 }
 
@@ -57,12 +85,48 @@ async def get_http_client() -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
+def _format_result_item(item: dict[str, Any]) -> str:
+    """Format a single item from a search results list into readable text."""
+    title = (item.get("Title") or item.get("title") or "").strip()
+    date = (item.get("date") or item.get("Date") or "").strip()
+    body = (item.get("text") or item.get("description") or item.get("summary") or "").strip()
+
+    header = f"{title} ({date})" if title and date else title
+    if header and body:
+        return f"{header}\n{body}"
+    return header or body
+
+
 def extract_answer(data: dict[str, Any], response_type: str) -> str:
     """Normalize different team API responses into a single answer string."""
     if response_type == "chunks":
         chunks = data.get("chunks") or []
         texts = [c["text"].strip() for c in chunks[:3] if isinstance(c, dict) and c.get("text")]
         return "\n\n---\n\n".join(texts) if texts else "لم يتم العثور على إجابة مطابقة"
+
+    if response_type == "results":
+        results = data.get("results") or []
+        items = [_format_result_item(r) for r in results[:3] if isinstance(r, dict)]
+        items = [text for text in items if text]
+        return "\n\n---\n\n".join(items) if items else "لم يتم العثور على نتائج مطابقة"
+
+    if response_type == "courses":
+        context = (data.get("context") or "").strip()
+        if context:
+            return context
+        clarify = (data.get("clarify") or "").strip()
+        return clarify if clarify else "لم يتم العثور على مقررات مطابقة"
+
+    if response_type == "answer_with_results":
+        intro = (data.get("answer") or "").strip()
+        results = data.get("results") or []
+        items = [_format_result_item(r) for r in results[:5] if isinstance(r, dict)]
+        items = [text for text in items if text]
+        if intro and items:
+            return intro + "\n\n" + "\n\n---\n\n".join(items)
+        if items:
+            return "\n\n---\n\n".join(items)
+        return intro or "مفيش إجابة راجعة"
 
     return str(data.get("answer") or "مفيش إجابة راجعة")
 
@@ -84,7 +148,8 @@ async def ask_team_endpoint(
     question: str,
 ) -> str:
     """Forward the question to the selected team endpoint and extract the answer."""
-    response = await client.post(endpoint_cfg["url"], json={"question": question})
+    request_field = endpoint_cfg.get("request_field", "question")
+    response = await client.post(endpoint_cfg["url"], json={request_field: question})
     response.raise_for_status()
     data = response.json()
     return extract_answer(data, endpoint_cfg["response_type"])

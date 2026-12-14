@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncIterator, Callable
 
 import httpx
@@ -78,6 +79,109 @@ def test_chat_routes_to_admission_chunks_endpoint() -> None:
         app.dependency_overrides.clear()
 
 
+def test_chat_routes_to_student_activities_with_query_field() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == CLASSIFIER_API_URL:
+            return httpx.Response(200, json={"task": "student_activities", "confidence": 1.0})
+        if url == TEAM_ENDPOINTS["student_activities"]["url"]:
+            body = json.loads(request.content.decode("utf-8"))
+            assert body == {"query": "الأنشطة الطلابية"}
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {"Title": "يوم ترفيهي", "Date": "2026-11-19", "text": "تفاصيل النشاط."}
+                    ]
+                },
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    _override_http_client(handler)
+    try:
+        response = client.post("/chat", json={"question": "الأنشطة الطلابية"})
+        assert response.status_code == 200
+        assert response.json() == {
+            "status": "success",
+            "task": "student_activities",
+            "confidence": 1.0,
+            "answer": "يوم ترفيهي (2026-11-19)\nتفاصيل النشاط.",
+        }
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_chat_routes_to_courses_context_and_clarify() -> None:
+    def handler_context(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == CLASSIFIER_API_URL:
+            return httpx.Response(200, json={"task": "courses", "confidence": 1.0})
+        if url == TEAM_ENDPOINTS["courses"]["url"]:
+            return httpx.Response(200, json={"context": "مادة التشريح - سنة أولى طب", "clarify": None})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    _override_http_client(handler_context)
+    try:
+        resp = client.post("/chat", json={"question": "مواد أولى طب"})
+        assert resp.status_code == 200
+        assert resp.json()["answer"] == "مادة التشريح - سنة أولى طب"
+    finally:
+        app.dependency_overrides.clear()
+
+    def handler_clarify(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == CLASSIFIER_API_URL:
+            return httpx.Response(200, json={"task": "courses", "confidence": 1.0})
+        if url == TEAM_ENDPOINTS["courses"]["url"]:
+            return httpx.Response(200, json={"context": "", "clarify": "سنة كام؟"})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    _override_http_client(handler_clarify)
+    try:
+        resp = client.post("/chat", json={"question": "مواد كلية الطب"})
+        assert resp.status_code == 200
+        assert resp.json()["answer"] == "سنة كام؟"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_chat_routes_to_svnu_admin_news_government_and_achievements() -> None:
+    cases = [
+        ("svnu_admin", {"answer": "رئيس الجامعة الأهلية د. عباس منصور"}, "رئيس الجامعة الأهلية د. عباس منصور"),
+        ("news", {"answer": "انعقاد مجلس جامعة قنا"}, "انعقاد مجلس جامعة قنا"),
+        ("government", {"answer": "رئيس جامعة قنا — أحمد عكاوي."}, "رئيس جامعة قنا — أحمد عكاوي."),
+        (
+            "achievements",
+            {
+                "answer": "أحدث الإنجازات:",
+                "results": [{"title": "فوز كروي", "date": "2026-12-08", "description": "المركز الأول"}],
+            },
+            "أحدث الإنجازات:\n\nفوز كروي (2026-12-08)\nالمركز الأول",
+        ),
+    ]
+    for task_name, upstream_payload, expected_answer in cases:
+        def handler(request: httpx.Request, t: str = task_name, p: dict = upstream_payload) -> httpx.Response:
+            url = str(request.url)
+            if url == CLASSIFIER_API_URL:
+                return httpx.Response(200, json={"task": t, "confidence": 1.0})
+            if url == TEAM_ENDPOINTS[t]["url"]:
+                return httpx.Response(200, json=p)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        _override_http_client(handler)
+        try:
+            resp = client.post("/chat", json={"question": "سؤال تجريبي"})
+            assert resp.status_code == 200
+            assert resp.json() == {
+                "status": "success",
+                "task": task_name,
+                "confidence": 1.0,
+                "answer": expected_answer,
+            }
+        finally:
+            app.dependency_overrides.clear()
+
+
 def test_chat_handles_unclassified_task() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == CLASSIFIER_API_URL
@@ -97,15 +201,15 @@ def test_chat_handles_unclassified_task() -> None:
 def test_chat_handles_unavailable_team_endpoint() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == CLASSIFIER_API_URL
-        return httpx.Response(200, json={"task": "news", "confidence": 0.88})
+        return httpx.Response(200, json={"task": "svu_activities", "confidence": 0.88})
 
     _override_http_client(handler)
     try:
-        response = client.post("/chat", json={"question": "آخر أخبار الجامعة؟"})
+        response = client.post("/chat", json={"question": "أنشطة جامعة جنوب الوادي الحكومية"})
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == "unavailable"
-        assert body["task"] == "news"
+        assert body["task"] == "svu_activities"
     finally:
         app.dependency_overrides.clear()
 
